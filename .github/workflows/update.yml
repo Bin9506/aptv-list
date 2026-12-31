@@ -1,0 +1,66 @@
+name: Update iptv4.m3u
+
+on:
+  schedule:
+    # 每 6 小时运行一次（UTC 0/6/12/18 点 17 分 = 北京时间 08:17 / 14:17 / 20:17 / 02:17）
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-iptv4
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch and validate playlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          PRIMARY="https://live.zbds.top/tv/iptv4.m3u"
+          BACKUP="https://raw.githubusercontent.com/vbskycn/iptv/refs/heads/master/tv/iptv4.m3u"
+          TMP="$(mktemp)"
+          OK=0
+          for URL in "$PRIMARY" "$BACKUP"; do
+            echo "Trying: $URL"
+            if ! curl -fsSL --retry 2 --retry-delay 5 --max-time 60 "$URL" -o "$TMP"; then
+              echo "Download failed: $URL"
+              continue
+            fi
+            FIRST="$(head -n 1 "$TMP" | tr -d '\r')"
+            COUNT="$(grep -c '^#EXTINF' "$TMP" || true)"
+            echo "First line: $FIRST"
+            echo "Channel count (#EXTINF): $COUNT"
+            if [[ "$FIRST" == \#EXTM3U* ]] && [ "${COUNT:-0}" -ge 100 ]; then
+              OK=1
+              break
+            fi
+            echo "Validation failed, not using: $URL"
+          done
+          if [ "$OK" -ne 1 ]; then
+            echo "::error::No valid playlist from primary or backup; keeping the existing iptv4.m3u unchanged."
+            exit 1
+          fi
+          cp "$TMP" iptv4.m3u
+
+      - name: Commit and push if changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git add iptv4.m3u
+          if git diff --cached --quiet; then
+            echo "No changes to iptv4.m3u; nothing to commit."
+            exit 0
+          fi
+          COUNT="$(grep -c '^#EXTINF' iptv4.m3u || true)"
+          git commit -m "chore: 更新 iptv4.m3u（${COUNT} 个频道，$(date -u '+%Y-%m-%d %H:%M UTC')）"
+          git push
